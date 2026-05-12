@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Screen Share Viewer</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:        #0d0d12;
+      --surface:   #13131c;
+      --border:    #1f1f2e;
+      --border-hi: #2e2e45;
+      --text:      #dde2f0;
+      --muted:     #5a6080;
+      --dim:       #363a52;
+      --danger:    #f87171;
+
+      /* Per-mode accents (also consumed by mode cards via --accent) */
+      --c-tab:     #3ecf8e;
+      --c-display: #5b8dee;
+      --c-desktop: #c084fc;
+
+      /* Active accent — updated by popup.js when selection changes */
+      --accent: var(--c-tab);
+
+      --radius: 10px;
+      --mono: 'Courier New', monospace;
+    }
+
+    html, body {
+      width: 340px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    /* ── Header ──────────────────────────────────────────────── */
+    header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 16px 18px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .logo {
+      width: 28px; height: 28px;
+      border-radius: 7px;
+      background: linear-gradient(135deg, #5b8dee, #c084fc);
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+    }
+    .logo svg { width: 16px; height: 16px; fill: #fff; }
+    header h1 {
+      font-size: 0.82rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+    header .version {
+      font-size: 0.72rem;
+      color: var(--muted);
+      margin-left: auto;
+      font-family: var(--mono);
+    }
+
+    /* ── Section label ───────────────────────────────────────── */
+    .section-label {
+      padding: 14px 18px 6px;
+      font-size: 0.68rem;
+      font-weight: 600;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    /* ── Mode cards ──────────────────────────────────────────── */
+    .modes {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 0 12px;
+    }
+
+    .mode-card {
+      position: relative;
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: var(--radius);
+      border: 1.5px solid var(--border);
+      background: var(--surface);
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      outline: none;
+
+      /* Each card sets its own --accent via data-mode below */
+      --accent: var(--c-display);
+    }
+    .mode-card[data-mode="tab"]     { --accent: var(--c-tab);     }
+    .mode-card[data-mode="display"] { --accent: var(--c-display); }
+    .mode-card[data-mode="desktop"] { --accent: var(--c-desktop); }
+
+    /* Left accent bar */
+    .mode-card::before {
+      content: '';
+      position: absolute;
+      left: 0; top: 8px; bottom: 8px;
+      width: 3px;
+      border-radius: 3px;
+      background: var(--accent);
+      opacity: 0;
+      transition: opacity 0.15s;
+    }
+    .mode-card:hover {
+      border-color: var(--border-hi);
+      background: #161620;
+    }
+    .mode-card.selected {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+    }
+    .mode-card.selected::before { opacity: 1; }
+
+    /* Icon bubble */
+    .mode-icon {
+      width: 34px; height: 34px;
+      border-radius: 8px;
+      background: color-mix(in srgb, var(--accent) 14%, transparent);
+      border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+    }
+    .mode-icon svg { width: 17px; height: 17px; fill: var(--accent); }
+
+    .mode-body { flex: 1; min-width: 0; }
+    .mode-title {
+      font-size: 0.83rem;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      margin-bottom: 3px;
+    }
+    .api-pill {
+      font-family: var(--mono);
+      font-size: 0.62rem;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: color-mix(in srgb, var(--accent) 15%, transparent);
+      color: var(--accent);
+      border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
+      opacity: 0.9;
+      white-space: nowrap;
+    }
+    .mode-desc {
+      font-size: 0.74rem;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .mode-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 6px;
+    }
+    .tag {
+      font-size: 0.64rem;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: var(--border);
+      color: var(--dim);
+    }
+    .mode-card.selected .tag {
+      background: color-mix(in srgb, var(--accent) 10%, var(--border));
+      color: color-mix(in srgb, var(--accent) 70%, var(--muted));
+    }
+
+    /* Radio dot */
+    .mode-radio {
+      width: 16px; height: 16px;
+      border-radius: 50%;
+      border: 1.5px solid var(--border-hi);
+      display: flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+      margin-top: 9px;
+      transition: border-color 0.15s;
+    }
+    .mode-card.selected .mode-radio { border-color: var(--accent); }
+    .mode-radio::after {
+      content: '';
+      width: 7px; height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      transform: scale(0);
+      transition: transform 0.15s;
+    }
+    .mode-card.selected .mode-radio::after { transform: scale(1); }
+
+    /* ── Divider ─────────────────────────────────────────────── */
+    hr {
+      border: none;
+      border-top: 1px solid var(--border);
+      margin: 14px 12px 0;
+    }
+
+    /* ── Error ───────────────────────────────────────────────── */
+    #error-msg {
+      display: none;
+      padding: 8px 18px 0;
+      font-size: 0.73rem;
+      color: var(--danger);
+    }
+
+    /* ── Footer ──────────────────────────────────────────────── */
+    footer {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 12px 14px;
+    }
+
+    /* Tab-info — visible only when tab mode is selected */
+    #tab-info {
+      flex: 1;
+      min-width: 0;
+      transition: opacity 0.15s;
+    }
+    #tab-info.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    #tab-info .hint {
+      font-size: 0.67rem;
+      color: var(--muted);
+    }
+    #tab-info .tab-title {
+      font-size: 0.72rem;
+      color: var(--dim);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 168px;
+    }
+
+    /* Start button — uses --accent defined on :root, updated via JS */
+    #start-btn {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 9px 18px;
+      border-radius: 8px;
+      border: none;
+      cursor: pointer;
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: #fff;
+      background: var(--accent);
+      transition: filter 0.15s;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    #start-btn:hover:not(:disabled) { filter: brightness(1.15); }
+    #start-btn:disabled {
+      background: var(--border-hi);
+      color: var(--muted);
+      cursor: not-allowed;
+    }
+    #start-btn svg { width: 13px; height: 13px; fill: currentColor; }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="logo">
+      <svg viewBox="0 0 24 24"><path d="M21 2H3a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h7v2H7a1 1 0 0 0 0 2h10a1 1 0 0 0 0-2h-3v-2h7a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1zm-1 14H4V4h16v12z"/></svg>
+    </div>
+    <h1>Screen Share Viewer</h1>
+    <span class="version">v8.0</span>
+  </header>
+
+  <p class="section-label">Capture method</p>
+
+  <div class="modes" role="radiogroup" aria-label="Capture method">
+
+    <!-- Tab Capture -->
+    <div class="mode-card" data-mode="tab" role="radio" aria-checked="false" tabindex="0">
+      <div class="mode-icon">
+        <svg viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16H5V5h14v14zm-8-2H7v-2h4v2zm6-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>
+      </div>
+      <div class="mode-body">
+        <div class="mode-title">Tab Capture <span class="api-pill">tabCapture</span></div>
+        <div class="mode-desc">Silently captures the active tab — no picker dialog.</div>
+        <div class="mode-tags">
+          <span class="tag">Active tab only</span>
+          <span class="tag">Audio included</span>
+          <span class="tag">No picker</span>
+        </div>
+      </div>
+      <div class="mode-radio"></div>
+    </div>
+
+    <!-- Browser Picker -->
+    <div class="mode-card" data-mode="display" role="radio" aria-checked="false" tabindex="0">
+      <div class="mode-icon">
+        <svg viewBox="0 0 24 24"><path d="M20 18c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zm-8 0H4V6h16v10H12z"/></svg>
+      </div>
+      <div class="mode-body">
+        <div class="mode-title">Browser Picker <span class="api-pill">getDisplayMedia</span></div>
+        <div class="mode-desc">Standard Web API. Shows Chrome's built-in picker.</div>
+        <div class="mode-tags">
+          <span class="tag">Screen</span>
+          <span class="tag">Window</span>
+          <span class="tag">Any tab</span>
+          <span class="tag">Click-to-start</span>
+        </div>
+      </div>
+      <div class="mode-radio"></div>
+    </div>
+
+    <!-- Desktop Capture -->
+    <div class="mode-card" data-mode="desktop" role="radio" aria-checked="false" tabindex="0">
+      <div class="mode-icon">
+        <svg viewBox="0 0 24 24"><path d="M2 6H0v5h.01L0 20c0 1.1.9 2 2 2h18v-2H2V6zm20-2H6c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H6V6h16v12z"/></svg>
+      </div>
+      <div class="mode-body">
+        <div class="mode-title">Desktop Capture <span class="api-pill">desktopCapture</span></div>
+        <div class="mode-desc">Extension picker with screen, window, tab, and system audio.</div>
+        <div class="mode-tags">
+          <span class="tag">Screen</span>
+          <span class="tag">Window</span>
+          <span class="tag">Any tab</span>
+          <span class="tag">System audio</span>
+        </div>
+      </div>
+      <div class="mode-radio"></div>
+    </div>
+
+  </div>
+
+  <hr />
+  <p id="error-msg"></p>
+
+  <footer>
+    <div id="tab-info" class="hidden">
+      <div class="hint">Capturing active tab</div>
+      <div class="tab-title" id="tab-title">—</div>
+    </div>
+    <button id="start-btn">
+      <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+      Start
+    </button>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>

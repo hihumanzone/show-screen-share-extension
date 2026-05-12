@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Screen Share Viewer</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:      #0a0a0f;
+      --surface: #12121a;
+      --border:  #1e1e2e;
+      --text:    #e2e8f0;
+      --muted:   #64748b;
+      --danger:  #f87171;
+      --success: #34d399;
+      --accent:  #5b8dee; /* overridden by display.js per mode */
+    }
+
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      overflow: hidden;
+    }
+
+    #app {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+    }
+
+    /* ── Overlay ──────────────────────────────────────────────── */
+    #overlay {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 18px;
+      padding: 48px;
+      text-align: center;
+      max-width: 460px;
+    }
+
+    .logo {
+      width: 60px; height: 60px;
+      border-radius: 16px;
+      background: linear-gradient(135deg,
+        var(--accent),
+        color-mix(in srgb, var(--accent) 55%, #c084fc)
+      );
+      display: flex; align-items: center; justify-content: center;
+      animation: logo-pulse 2.4s ease-in-out infinite;
+    }
+    @keyframes logo-pulse {
+      0%, 100% { box-shadow: 0 0 28px color-mix(in srgb, var(--accent) 22%, transparent); }
+      50%       { box-shadow: 0 0 52px color-mix(in srgb, var(--accent) 48%, transparent); }
+    }
+    .logo svg { width: 30px; height: 30px; fill: #fff; }
+
+    #overlay h1 {
+      font-size: 1.4rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      background: linear-gradient(135deg, var(--text), var(--muted));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    #mode-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 12px;
+      border-radius: 20px;
+      border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+      background: color-mix(in srgb, var(--accent) 10%, transparent);
+      color: var(--accent);
+      font-size: 0.72rem;
+      font-family: 'Courier New', monospace;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+    }
+    #mode-badge .dot {
+      width: 6px; height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+
+    #status-text {
+      font-size: 0.9rem;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+    #status-text.error   { color: var(--danger);  }
+    #status-text.success { color: var(--success); }
+
+    #spinner {
+      width: 22px; height: 22px;
+      border: 2px solid var(--border);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin 0.75s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ── Utility ──────────────────────────────────────────────── */
+    .hidden { display: none !important; }
+
+    /* ── Overlay buttons ──────────────────────────────────────── */
+    .overlay-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 28px;
+      border-radius: 10px;
+      border: none;
+      background: var(--accent);
+      color: #fff;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      box-shadow: 0 4px 20px color-mix(in srgb, var(--accent) 38%, transparent);
+      transition: filter 0.15s, transform 0.1s;
+    }
+    .overlay-btn:hover  { filter: brightness(1.15); }
+    .overlay-btn:active { transform: scale(0.97); }
+    .overlay-btn svg { width: 16px; height: 16px; fill: currentColor; }
+
+    #retry-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      box-shadow: none;
+      padding: 9px 22px;
+      font-size: 0.82rem;
+    }
+    #retry-btn:hover { border-color: var(--muted); color: var(--text); filter: none; }
+
+    /* ── Video ────────────────────────────────────────────────── */
+    #video {
+      width: 100vw; height: 100vh;
+      object-fit: contain;
+      background: #000;
+    }
+
+    /* ── Toolbar ──────────────────────────────────────────────── */
+    #toolbar {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 9px 18px;
+      background: rgba(18, 18, 26, 0.88);
+      backdrop-filter: blur(14px);
+      border: 1px solid var(--border);
+      border-radius: 40px;
+      font-size: 0.8rem;
+      color: var(--muted);
+      z-index: 999;
+      /* Auto-hide: fade smoothly, block clicks while invisible */
+      opacity: 1;
+      transition: opacity 0.4s ease;
+    }
+    #toolbar.toolbar-hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .live-dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--success);
+      box-shadow: 0 0 6px var(--success);
+      animation: blink 1.5s ease-in-out infinite;
+      flex-shrink: 0;
+    }
+    @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+    #audio-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: rgba(52, 211, 153, 0.11);
+      border: 1px solid rgba(52, 211, 153, 0.24);
+      color: var(--success);
+      padding: 3px 10px;
+      border-radius: 12px;
+      font-size: 0.75rem;
+    }
+
+    #mute-tab-btn {
+      background: rgba(91, 141, 238, 0.14);
+      border: 1px solid rgba(91, 141, 238, 0.28);
+      color: var(--accent);
+      border-radius: 20px;
+      padding: 4px 14px;
+      font-size: 0.78rem;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    #mute-tab-btn:hover { background: rgba(91, 141, 238, 0.26); }
+    #mute-tab-btn.muted {
+      background: rgba(248, 113, 113, 0.14);
+      border-color: rgba(248, 113, 113, 0.28);
+      color: var(--danger);
+    }
+
+    #stop-btn {
+      background: rgba(248, 113, 113, 0.14);
+      border: 1px solid rgba(248, 113, 113, 0.28);
+      color: var(--danger);
+      border-radius: 20px;
+      padding: 4px 14px;
+      font-size: 0.78rem;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    #stop-btn:hover { background: rgba(248, 113, 113, 0.26); }
+  </style>
+</head>
+<body>
+  <div id="app">
+
+    <div id="overlay">
+      <div class="logo">
+        <svg viewBox="0 0 24 24"><path d="M21 2H3a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h7v2H7a1 1 0 0 0 0 2h10a1 1 0 0 0 0-2h-3v-2h7a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1zm-1 14H4V4h16v12z"/></svg>
+      </div>
+
+      <h1>Screen Share Viewer</h1>
+
+      <span id="mode-badge">
+        <span class="dot"></span>
+        <span id="mode-label">—</span>
+      </span>
+
+      <div id="spinner" class="hidden"></div>
+
+      <p id="status-text">Click the button below to start.</p>
+
+      <button id="start-capture-btn" class="overlay-btn hidden">
+        <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        Start capture
+      </button>
+
+      <button id="retry-btn" class="overlay-btn hidden">↺ Try again</button>
+    </div>
+
+    <video id="video" class="hidden" autoplay playsinline></video>
+
+    <div id="toolbar" class="hidden">
+      <span class="live-dot"></span>
+      <span id="stream-label">Live stream</span>
+      <span id="audio-badge" class="hidden">🔊 Audio</span>
+      <button id="mute-tab-btn" class="hidden">🔊 Mute App</button>
+      <button id="stop-btn">Stop</button>
+    </div>
+
+  </div>
+  <script src="display.js"></script>
+</body>
+</html>
