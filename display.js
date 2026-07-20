@@ -5,29 +5,13 @@
  * background.js is needed after the window opens — every capture API works
  * directly from this extension page.
  *
- *  ┌───────────┬──────────────────────────────────────────────────────┐
- *  │ mode      │ how capture starts                                   │
- *  ├───────────┼──────────────────────────────────────────────────────┤
- *  │ tab       │ Start → tabCapture.getMediaStreamId() → getUserMedia  │
- *  │ display   │ Start → getDisplayMedia() (needs user gesture)        │
- *  │ desktop   │ Start → desktopCapture.chooseDesktopMedia()           │
- *  └───────────┴──────────────────────────────────────────────────────┘
- *
- * WHY all capture calls live here (not in background.js or popup.js):
- *
- *   tabCapture.getMediaStreamId() — requires a caller tab with a real URL.
- *     Service workers have no URL → "Caller tab.url is not a valid URL".
- *     This extension page has a chrome-extension:// URL, which is accepted.
- *     chrome.tabs.getCurrent() returns our own tab so we can supply
- *     consumerTabId without any message round-trip.
- *
- *   desktopCapture.chooseDesktopMedia() — the optional tab-scoping argument
- *     rejects chrome-extension:// URLs → "targetTab.url is not a valid URL".
- *     Omitting it is safe: the streamId is consumed immediately by
- *     getUserMedia in the same page, so no scoping is needed.
- *
- *   getDisplayMedia() — requires a user gesture in the calling page.
- *     Service workers cannot call it at all.
+ * Features:
+ *   - Tab, Display, Desktop capture initialization
+ *   - Dynamic theme accent handling
+ *   - Auto-hiding floating toolbar
+ *   - Live stream elapsed timer
+ *   - Audio mute/unmute control
+ *   - Keyboard shortcuts (Space: Mute toggle, Esc: Stop stream)
  */
 
 (async () => {
@@ -47,6 +31,7 @@
   const $statusText      = document.getElementById("status-text");
   const $modeLabel       = document.getElementById("mode-label");
   const $streamLabel     = document.getElementById("stream-label");
+  const $streamTimer     = document.getElementById("stream-timer");
   const $audioBadge      = document.getElementById("audio-badge");
   const $muteTabBtn      = document.getElementById("mute-tab-btn");
   const $stopBtn         = document.getElementById("stop-btn");
@@ -56,9 +41,9 @@
   // ── Per-mode config ────────────────────────────────────────────────────────
 
   const MODE_META = {
-    tab:     { label: "tabCapture",      accent: "#3ecf8e" },
-    display: { label: "getDisplayMedia", accent: "#5b8dee" },
-    desktop: { label: "desktopCapture",  accent: "#c084fc" },
+    tab:     { label: "tabCapture",      accent: "#10b981" },
+    display: { label: "getDisplayMedia", accent: "#3b82f6" },
+    desktop: { label: "desktopCapture",  accent: "#a855f7" },
   };
   const meta = MODE_META[mode] ?? MODE_META.desktop;
 
@@ -71,11 +56,6 @@
   const hide = (...els) => els.forEach((el) => el.classList.add("hidden"));
 
   // ── Status helper ──────────────────────────────────────────────────────────
-  //
-  //  state: "busy"    → show spinner, neutral text
-  //         "idle"    → hide spinner, neutral text
-  //         "error"   → hide spinner, danger text
-  //         "success" → hide spinner, success text
 
   function setStatus(msg, state = "busy") {
     $statusText.textContent = msg;
@@ -91,9 +71,6 @@
   showStartBtn();
 
   // ── Start / retry button management ───────────────────────────────────────
-  //
-  // Using { once: true } on every listener ensures only one handler fires per
-  // click, even when the button is re-shown after a stream ends or errors.
 
   function showStartBtn() {
     show($startCaptureBtn);
@@ -129,10 +106,6 @@
   }
 
   // ── Mode 1 · chrome.tabCapture ────────────────────────────────────────────
-  //
-  // Called from this extension page (chrome-extension:// URL), which is a
-  // valid caller. chrome.tabs.getCurrent() gives us our own tab id without
-  // any message round-trip.
 
   async function captureTab() {
     if (!targetTabId) {
@@ -162,8 +135,6 @@
   }
 
   // ── Mode 2 · getDisplayMedia ───────────────────────────────────────────────
-  //
-  // The Start button click already satisfies the user-gesture requirement.
 
   async function captureDisplay() {
     return navigator.mediaDevices.getDisplayMedia({
@@ -184,9 +155,6 @@
   }
 
   // ── Mode 3 · chrome.desktopCapture ────────────────────────────────────────
-  //
-  // Tab-scoping argument omitted — chrome-extension:// URLs are rejected by
-  // that argument. Safe to omit: the streamId is consumed immediately below.
 
   async function captureDesktop() {
     const { streamId, options } = await new Promise((resolve, reject) => {
@@ -221,7 +189,10 @@
 
   // ── Stream player ──────────────────────────────────────────────────────────
 
+  let currentStream = null;
+
   async function attachAndPlay(stream) {
+    currentStream  = stream;
     const hasAudio   = stream.getAudioTracks().length > 0;
     const trackLabel = stream.getVideoTracks()[0]?.label?.toLowerCase() ?? "";
 
@@ -247,7 +218,6 @@
     try {
       await $video.play();
     } catch {
-      // Autoplay blocked — mute, retry, prompt user to click for audio.
       $video.muted = true;
       try {
         await $video.play();
@@ -259,15 +229,73 @@
       $video.addEventListener("click", () => { $video.muted = false; }, { once: true });
     }
 
-    // Auto-hide starts only after playback is confirmed.
+    startStreamTimer();
     startToolbarAutoHide();
+    initKeyboardShortcuts();
 
-    // Chrome's OS-level "Stop sharing" bar
     stream.getVideoTracks().forEach((t) =>
       t.addEventListener("ended", () => stopStream(stream), { once: true })
     );
 
     $stopBtn.addEventListener("click", () => stopStream(stream), { once: true });
+  }
+
+  // ── Stream Timer ──────────────────────────────────────────────────────────
+
+  let timerInterval = null;
+  let startTime     = 0;
+
+  function startStreamTimer() {
+    stopStreamTimer();
+    startTime = Date.now();
+    updateTimerDisplay();
+    timerInterval = setInterval(updateTimerDisplay, 1000);
+  }
+
+  function stopStreamTimer() {
+    if (timerInterval) {
+      clearInterval(timerInterval);
+      timerInterval = null;
+    }
+  }
+
+  function updateTimerDisplay() {
+    if (!startTime) return;
+    const elapsedSeconds = Math.floor((Date.now() - startTime) / 1000);
+    const mins = String(Math.floor(elapsedSeconds / 60)).padStart(2, '0');
+    const secs = String(elapsedSeconds % 60).padStart(2, '0');
+    if ($streamTimer) $streamTimer.textContent = `${mins}:${secs}`;
+  }
+
+  // ── Keyboard Shortcuts ─────────────────────────────────────────────────────
+
+  let shortcutHandler = null;
+
+  function initKeyboardShortcuts() {
+    removeKeyboardShortcuts();
+    shortcutHandler = (e) => {
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'BUTTON') return;
+
+      if (e.code === "Space") {
+        e.preventDefault();
+        if (!$muteTabBtn.classList.contains("hidden")) {
+          $muteTabBtn.click();
+        }
+      } else if (e.code === "Escape") {
+        e.preventDefault();
+        if (currentStream) {
+          stopStream(currentStream);
+        }
+      }
+    };
+    window.addEventListener("keydown", shortcutHandler);
+  }
+
+  function removeKeyboardShortcuts() {
+    if (shortcutHandler) {
+      window.removeEventListener("keydown", shortcutHandler);
+      shortcutHandler = null;
+    }
   }
 
   // ── Mute Toggle Logic ─────────────────────────────────────────────────────
@@ -281,11 +309,9 @@
       $muteTabBtn.classList.toggle("muted", isMuted);
     }
 
-    // Initial state
     updateMuteBtnUI(tab.mutedInfo?.muted ?? false);
     show($muteTabBtn);
 
-    // Toggle handler
     $muteTabBtn.onclick = async () => {
       const currentTab = await chrome.tabs.getCurrent();
       const newMuted   = !currentTab.mutedInfo?.muted;
@@ -295,17 +321,13 @@
   }
 
   // ── Toolbar auto-hide ──────────────────────────────────────────────────────
-  //
-  // The toolbar fades after HIDE_DELAY ms of cursor inactivity and reappears
-  // on any mouse movement. State is kept in plain closure variables — no
-  // function-property tricks.
 
   const HIDE_DELAY = 3000;
   let _hideTimer    = null;
   let _hideListener = null;
 
   function startToolbarAutoHide() {
-    stopToolbarAutoHide(); // clear any previous session cleanly
+    stopToolbarAutoHide();
 
     function onActivity() {
       $toolbar.classList.remove("toolbar-hidden");
@@ -316,7 +338,7 @@
     _hideListener = onActivity;
     window.addEventListener("mousemove", onActivity);
     $toolbar.addEventListener("mouseenter", onActivity);
-    onActivity(); // start the initial countdown immediately
+    onActivity();
   }
 
   function stopToolbarAutoHide() {
@@ -327,19 +349,26 @@
       $toolbar.removeEventListener("mouseenter", _hideListener);
       _hideListener = null;
     }
-    $toolbar.classList.remove("toolbar-hidden"); // ensure visible on teardown
+    $toolbar.classList.remove("toolbar-hidden");
   }
 
   // ── Stream teardown ────────────────────────────────────────────────────────
 
   function stopStream(stream) {
     stopToolbarAutoHide();
-    stream.getTracks().forEach((t) => t.stop());
+    stopStreamTimer();
+    removeKeyboardShortcuts();
+
+    if (stream) {
+      stream.getTracks().forEach((t) => t.stop());
+    }
+
+    currentStream    = null;
     $video.srcObject = null;
     hide($video, $toolbar);
     show($overlay);
     setStatus("Sharing ended. Click the extension icon to start again.", "success");
-    showStartBtn(); // re-arm with a fresh { once: true } listener
+    showStartBtn();
   }
 
   // ── Error formatting ───────────────────────────────────────────────────────

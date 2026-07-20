@@ -4,11 +4,9 @@
  * Responsibilities:
  *   1. Restore the last-used mode from storage (defaults to "tab").
  *   2. Let the user select one of three capture modes via card UI.
- *   3. Show/hide the tab-info footer when "tab" mode is selected.
- *   4. On "Start", send START_CAPTURE to background.js and close.
- *
- * All capture API work is handled by display.js — popup.js only needs to
- * know the active tab id (for tab mode) and the chosen mode.
+ *   3. Support keyboard navigation (Arrow keys, Space, Enter).
+ *   4. Show/hide the tab-info footer when "tab" mode is selected.
+ *   5. On "Start", send START_CAPTURE to background.js and close.
  */
 
 (async () => {
@@ -16,23 +14,20 @@
   // ── Per-mode config ────────────────────────────────────────────────────────
 
   const MODE_META = {
-    tab:     { accent: "#3ecf8e" },
-    display: { accent: "#5b8dee" },
-    desktop: { accent: "#c084fc" },
+    tab:     { accent: "#10b981" },
+    display: { accent: "#3b82f6" },
+    desktop: { accent: "#a855f7" },
   };
 
   // ── DOM refs ───────────────────────────────────────────────────────────────
 
-  const cards    = document.querySelectorAll(".mode-card");
+  const cards    = Array.from(document.querySelectorAll(".mode-card"));
   const startBtn = document.getElementById("start-btn");
   const tabInfo  = document.getElementById("tab-info");
   const tabTitle = document.getElementById("tab-title");
   const errorMsg = document.getElementById("error-msg");
 
   // ── Active tab ─────────────────────────────────────────────────────────────
-  //
-  // Query now — by the time background.js opens display.html, the active tab
-  // will have changed to the viewer window and this query returns wrong data.
 
   const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (activeTab) {
@@ -50,26 +45,49 @@
 
   function selectMode(mode) {
     selectedMode = mode;
+    const accent = MODE_META[mode]?.accent ?? MODE_META.display.accent;
+
+    document.documentElement.style.setProperty("--accent", accent);
+
     cards.forEach((c) => {
       const on = c.dataset.mode === mode;
       c.classList.toggle("selected", on);
       c.setAttribute("aria-checked", String(on));
     });
-    startBtn.style.background = MODE_META[mode]?.accent ?? MODE_META.display.accent;
+
+    startBtn.style.background = accent;
     tabInfo.classList.toggle("hidden", mode !== "tab");
     hideError();
   }
 
-  // Single delegated listener for clicks and keyboard on the cards container.
+  // Event Delegation for clicks & keyboard shortcuts
   const modesEl = document.querySelector(".modes");
+
   modesEl.addEventListener("click", (e) => {
     const card = e.target.closest(".mode-card");
     if (card) selectMode(card.dataset.mode);
   });
+
   modesEl.addEventListener("keydown", (e) => {
-    if (e.key !== " " && e.key !== "Enter") return;
     const card = e.target.closest(".mode-card");
-    if (card) { e.preventDefault(); selectMode(card.dataset.mode); }
+    if (!card) return;
+
+    const currentIndex = cards.indexOf(card);
+
+    if (e.key === " " || e.key === "Enter") {
+      e.preventDefault();
+      selectMode(card.dataset.mode);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+      e.preventDefault();
+      const nextIndex = (currentIndex + 1) % cards.length;
+      cards[nextIndex].focus();
+      selectMode(cards[nextIndex].dataset.mode);
+    } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      const prevIndex = (currentIndex - 1 + cards.length) % cards.length;
+      cards[prevIndex].focus();
+      selectMode(cards[prevIndex].dataset.mode);
+    }
   });
 
   selectMode(selectedMode); // apply initial selection
@@ -102,8 +120,6 @@
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 
-  // MV3 service workers can be idle and need one round-trip to wake up.
-  // We retry once on failure before giving up.
   async function trySendMessage(payload) {
     for (let i = 0; i < 2; i++) {
       try { await chrome.runtime.sendMessage(payload); return true; } catch { /* retry */ }
